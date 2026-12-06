@@ -245,11 +245,7 @@ function Contact({ setNotice, session }) {
         return;
       }
 
-      // The enquiry is stored first. The Edge Function sends the studio email securely.
-      const { error: notificationError } = await supabase.functions.invoke("send-enquiry-email", {
-        body: { enquiryId: createdEnquiry.id },
-      });
-
+      // The enquiry is stored first. Clear the form before requesting the optional email alert.
       setForm({
         name: "",
         email: "",
@@ -258,8 +254,18 @@ function Contact({ setNotice, session }) {
         details: "",
       });
 
-      if (notificationError) {
-        setNotice("Your enquiry was saved, but the email alert could not be sent. Please also email " + CONTACT.primaryEmail + ".");
+      let notificationFailed = false;
+      try {
+        const { error: notificationError } = await supabase.functions.invoke("send-enquiry-email", {
+          body: { enquiryId: createdEnquiry.id },
+        });
+        notificationFailed = Boolean(notificationError);
+      } catch {
+        notificationFailed = true;
+      }
+
+      if (notificationFailed) {
+        setNotice("Your enquiry was saved, but the email alert could not be confirmed. Please also email " + CONTACT.primaryEmail + ".");
       } else {
         setNotice("Your enquiry has been received and the studio has been notified. Thank you.");
       }
