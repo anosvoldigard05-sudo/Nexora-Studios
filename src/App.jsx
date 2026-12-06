@@ -5,6 +5,7 @@ import {
   Globe2, ShieldCheck, Sparkles, Mail, User, FolderKanban
 } from "lucide-react";
 import { hasSupabaseConfig, supabase } from "./supabase";
+import { CONTACT } from "./contact";
 
 const services = [
   { icon: Code2, title: "Website Development", text: "Responsive, fast websites built around your goals and your audience." },
@@ -23,12 +24,29 @@ function App() {
 
   useEffect(() => {
     if (!supabase) return;
-    supabase.auth.getSession().then(({ data }) => setSession(data.session));
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+
+    let active = true;
+    const { data: listener } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      if (!active) return;
       setSession(nextSession);
       setProfile(null);
+
+      if (event === "SIGNED_IN") setPage("portal");
+      if (event === "SIGNED_OUT") setPage("home");
+      if (event === "PASSWORD_RECOVERY") setPage("reset-password");
     });
-    return () => listener.subscription.unsubscribe();
+
+    // Register the listener first so auth changes are not missed during startup.
+    supabase.auth.getSession().then(({ data, error }) => {
+      if (!active) return;
+      if (error) setNotice("We could not restore your saved session. Please sign in again.");
+      setSession(data?.session ?? null);
+    });
+
+    return () => {
+      active = false;
+      listener.subscription.unsubscribe();
+    };
   }, []);
 
   useEffect(() => {
@@ -45,8 +63,18 @@ function App() {
   };
 
   async function signOut() {
-    if (supabase) await supabase.auth.signOut();
+    if (!supabase) {
+      setPage("home");
+      return;
+    }
+    const { error } = await supabase.auth.signOut();
+    if (error) {
+      setNotice(error.message);
+      return;
+    }
+    setProfile(null);
     setPage("home");
+    setNotice("You have been signed out.");
   }
 
   return (
@@ -79,10 +107,11 @@ function App() {
       {page === "home" && <Home navigate={navigate} />}
       {page === "services" && <Services navigate={navigate} />}
       {page === "work" && <Approach navigate={navigate} />}
-      {page === "contact" && <Contact setNotice={setNotice} />}
-      {page === "account" && <Account setNotice={setNotice} />}
-      {page === "portal" && (session ? <ClientPortal session={session} /> : <Account setNotice={setNotice} />)}
-      {page === "admin" && (session && isAdmin ? <AdminDashboard /> : <Account setNotice={setNotice} />)}
+      {page === "contact" && <Contact setNotice={setNotice} session={session} />}
+      {page === "account" && <Account setNotice={setNotice} navigate={navigate} />}
+      {page === "reset-password" && <ResetPassword setNotice={setNotice} navigate={navigate} />}
+      {page === "portal" && (session ? <ClientPortal session={session} /> : <Account setNotice={setNotice} navigate={navigate} />)}
+      {page === "admin" && (session && isAdmin ? <AdminDashboard /> : <Account setNotice={setNotice} navigate={navigate} />)}
 
       <Footer navigate={navigate} />
     </div>
@@ -150,51 +179,277 @@ function Approach({ navigate }) {
   return <main className="page-main section-wrap"><div className="eyebrow">OUR APPROACH</div><h1 className="page-title">A clear path from<br /><em>idea to online.</em></h1><p className="page-intro">Good collaboration makes better work. Here's how a typical project moves forward.</p><div className="steps-list">{steps.map(([n, title, text]) => <article className="step-row" key={n}><span>{n}</span><div><h3>{title}</h3><p>{text}</p></div></article>)}</div><div className="inline-cta"><div><h3>Ready to take the first step?</h3><p>Send us a little information about your project.</p></div><button className="button button-gold" onClick={() => navigate("contact")}>Start a conversation <ArrowUpRight size={17} /></button></div></main>;
 }
 
-function Contact({ setNotice }) {
-  const [form, setForm] = useState({ name: "", email: "", service: "Website Development", budget: "", details: "" });
+function Contact({ setNotice, session }) {
+  const [form, setForm] = useState({
+    name: "",
+    email: "",
+    service: "Website Development",
+    budget: "",
+    details: "",
+  });
   const [sending, setSending] = useState(false);
-  const update = (e) => setForm({ ...form, [e.target.name]: e.target.value });
+
+  const update = (e) => setForm((current) => ({ ...current, [e.target.name]: e.target.value }));
+
   async function submit(e) {
     e.preventDefault();
-    if (!form.name.trim() || !form.email.trim() || !form.details.trim()) return setNotice("Please complete your name, email and project details.");
-    setSending(true);
-    if (supabase) {
-      const { error } = await supabase.from("enquiries").insert({ ...form, status: "new" });
-      setSending(false);
-      if (error) return setNotice(error.message);
-      setForm({ name: "", email: "", service: "Website Development", budget: "", details: "" });
-      return setNotice("Your enquiry has been sent. Thank you — we'll be in touch.");
+
+    const cleaned = {
+      name: form.name.trim(),
+      email: form.email.trim().toLowerCase(),
+      service: form.service,
+      budget: form.budget.trim(),
+      details: form.details.trim(),
+    };
+
+    if (!cleaned.name || !cleaned.email || !cleaned.details) {
+      setNotice("Please complete your name, email address and project details.");
+      return;
     }
-    const subject = encodeURIComponent(`Nexora Studios enquiry — ${form.service}`);
-    const body = encodeURIComponent(`Name: ${form.name}\nEmail: ${form.email}\nService: ${form.service}\nBudget: ${form.budget || "Not specified"}\n\nProject details:\n${form.details}`);
-    window.location.href = `mailto:hello@nexorastudios.example?subject=${subject}&body=${body}`;
-    setSending(false);
-    setNotice("Your email app should open with your enquiry. Configure Supabase to receive enquiries directly in the admin dashboard.");
+
+    if (cleaned.name.length > 120 || cleaned.email.length > 254 || cleaned.details.length > 5000) {
+      setNotice("Some information is too long. Please shorten it and try again.");
+      return;
+    }
+
+    setSending(true);
+
+    if (!supabase) {
+      const subject = encodeURIComponent("Nexora Studios enquiry — " + cleaned.service);
+      const body = encodeURIComponent(
+        "Name: " + cleaned.name +
+        "\nEmail: " + cleaned.email +
+        "\nService: " + cleaned.service +
+        "\nBudget: " + (cleaned.budget || "Not specified") +
+        "\n\nProject details:\n" + cleaned.details
+      );
+      window.location.href = "mailto:" + CONTACT.primaryEmail + "?subject=" + subject + "&body=" + body;
+      setSending(false);
+      setNotice("Your email app should open with your enquiry. Connect Supabase to save enquiries in the website dashboard.");
+      return;
+    }
+
+    try {
+      const { data: createdEnquiry, error: saveError } = await supabase
+        .from("enquiries")
+        .insert({
+          ...cleaned,
+          client_id: session?.user?.id ?? null,
+          status: "new",
+        })
+        .select("id")
+        .single();
+
+      if (saveError) {
+        setNotice("Your enquiry could not be saved: " + saveError.message);
+        return;
+      }
+
+      // The enquiry is stored first. The Edge Function sends the studio email securely.
+      const { error: notificationError } = await supabase.functions.invoke("send-enquiry-email", {
+        body: { enquiryId: createdEnquiry.id },
+      });
+
+      setForm({
+        name: "",
+        email: "",
+        service: "Website Development",
+        budget: "",
+        details: "",
+      });
+
+      if (notificationError) {
+        setNotice("Your enquiry was saved, but the email alert could not be sent. Please also email " + CONTACT.primaryEmail + ".");
+      } else {
+        setNotice("Your enquiry has been received and the studio has been notified. Thank you.");
+      }
+    } catch (error) {
+      setNotice("Something went wrong while sending your enquiry. Please try again.");
+    } finally {
+      setSending(false);
+    }
   }
-  return <main className="page-main section-wrap"><div className="eyebrow">LET'S TALK</div><h1 className="page-title">Tell us about<br /><em>your next project.</em></h1><p className="page-intro">Share a few details and we'll start a conversation about what you need.</p><div className="contact-layout"><form className="form-card" onSubmit={submit}><div className="form-grid"><label>Your name<input name="name" value={form.name} onChange={update} placeholder="Full name" required /></label><label>Email address<input type="email" name="email" value={form.email} onChange={update} placeholder="you@example.com" required /></label><label>Service<select name="service" value={form.service} onChange={update}>{services.map(s => <option key={s.title}>{s.title}</option>)}</select></label><label>Estimated budget <span className="optional">(optional)</span><select name="budget" value={form.budget} onChange={update}><option value="">Choose a range</option><option>Under ₦50,000</option><option>₦50,000–₦150,000</option><option>₦150,000–₦300,000</option><option>₦300,000+</option><option>Not sure yet</option></select></label><label className="full-field">Tell us about your project<textarea name="details" value={form.details} onChange={update} placeholder="What would you like to build? What should it help you achieve?" rows="6" required /></label></div><button className="button button-gold submit-button" disabled={sending}>{sending ? "Sending..." : "Send enquiry"} <ArrowUpRight size={17} /></button><p className="form-note"><ShieldCheck size={14} /> Your information is used to respond to your enquiry.</p></form><aside className="contact-aside"><div className="aside-icon"><Mail /></div><h3>Prefer email?</h3><p>You can also contact the studio directly.</p><a href="mailto:hello@nexorastudios.example">hello@nexorastudios.example <ArrowUpRight size={14} /></a><div className="aside-divider" /><h3>What happens next?</h3><p>We'll review your message, ask any useful follow-up questions and discuss possible next steps.</p></aside></div></main>;
+
+  return <main className="page-main section-wrap">
+    <div className="eyebrow">LET'S TALK</div>
+    <h1 className="page-title">Tell us about<br /><em>your next project.</em></h1>
+    <p className="page-intro">Share a few details and we'll start a conversation about what you need.</p>
+    <div className="contact-layout">
+      <form className="form-card" onSubmit={submit}>
+        <div className="form-grid">
+          <label>Your name<input name="name" value={form.name} onChange={update} placeholder="Full name" maxLength="120" required /></label>
+          <label>Email address<input type="email" name="email" value={form.email} onChange={update} placeholder="you@example.com" maxLength="254" required /></label>
+          <label>Service<select name="service" value={form.service} onChange={update}>{services.map((s) => <option key={s.title}>{s.title}</option>)}</select></label>
+          <label>Estimated budget <span className="optional">(optional)</span><select name="budget" value={form.budget} onChange={update}><option value="">Choose a range</option><option>Under ₦50,000</option><option>₦50,000–₦150,000</option><option>₦150,000–₦300,000</option><option>₦300,000+</option><option>Not sure yet</option></select></label>
+          <label className="full-field">Tell us about your project<textarea name="details" value={form.details} onChange={update} placeholder="What would you like to build? What should it help you achieve?" rows="6" maxLength="5000" required /></label>
+        </div>
+        <button className="button button-gold submit-button" disabled={sending}>{sending ? "Sending..." : "Send enquiry"} <ArrowUpRight size={17} /></button>
+        <p className="form-note"><ShieldCheck size={14} /> Your information is used to respond to your enquiry.</p>
+      </form>
+      <aside className="contact-aside">
+        <div className="aside-icon"><Mail /></div>
+        <h3>Prefer email?</h3>
+        <p>You can contact Nexora Studios directly at the primary email address:</p>
+        <a href={"mailto:" + CONTACT.primaryEmail}>{CONTACT.primaryEmail} <ArrowUpRight size={14} /></a>
+        <div className="aside-divider" />
+        <h3>Other email addresses</h3>
+        <div className="studio-emails">
+          {CONTACT.emails.filter((email) => email !== CONTACT.primaryEmail).map((email) => (
+            <a key={email} href={"mailto:" + email}>{email} <ArrowUpRight size={14} /></a>
+          ))}
+        </div>
+        <div className="aside-divider" />
+        <h3>What happens next?</h3>
+        <p>Your enquiry is saved to the studio workspace. Once email notifications are configured, a notification is sent to the primary inbox so the studio can follow up.</p>
+      </aside>
+    </div>
+  </main>;
 }
 
-function Account({ setNotice }) {
+function Account({ setNotice, navigate }) {
   const [mode, setMode] = useState("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
+
   async function submit(e) {
     e.preventDefault();
-    if (!supabase) return setNotice("Connect your Supabase project first. Follow the setup guide in README.md.");
+    if (!supabase) {
+      setNotice("Connect your Supabase project first. Follow the setup guide in README.md.");
+      return;
+    }
+
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail) {
+      setNotice("Enter your email address.");
+      return;
+    }
+
+    if (mode === "reset") {
+      setBusy(true);
+      const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+        redirectTo: window.location.origin,
+      });
+      setBusy(false);
+      if (error) {
+        setNotice(error.message);
+      } else {
+        setNotice("Password reset instructions have been sent if this email belongs to an account. Check your inbox and spam folder.");
+        setMode("signin");
+      }
+      return;
+    }
+
+    if (password.length < 8) {
+      setNotice("Your password must contain at least 8 characters.");
+      return;
+    }
+
     setBusy(true);
     let result;
+
     if (mode === "signup") {
-      result = await supabase.auth.signUp({ email, password, options: { data: { full_name: name } } });
+      if (!name.trim()) {
+        setBusy(false);
+        setNotice("Enter your name to create an account.");
+        return;
+      }
+      result = await supabase.auth.signUp({
+        email: cleanEmail,
+        password,
+        options: {
+          data: { full_name: name.trim() },
+          emailRedirectTo: window.location.origin,
+        },
+      });
     } else {
-      result = await supabase.auth.signInWithPassword({ email, password });
+      result = await supabase.auth.signInWithPassword({
+        email: cleanEmail,
+        password,
+      });
     }
+
     setBusy(false);
-    if (result.error) return setNotice(result.error.message);
-    setNotice(mode === "signup" ? "Account created. Check your email if confirmation is enabled, then sign in." : "Welcome back.");
+
+    if (result.error) {
+      setNotice(result.error.message);
+      return;
+    }
+
+    if (mode === "signup" && !result.data.session) {
+      setNotice("Your account has been created. Check your email and confirm your address, then return here to sign in.");
+      setMode("signin");
+      setPassword("");
+      return;
+    }
+
+    setNotice(mode === "signup" ? "Your account is ready. Welcome to Nexora Studios." : "You are signed in. Welcome back.");
+    navigate("portal");
   }
-  return <main className="account-wrap"><form className="account-card" onSubmit={submit}><div className="eyebrow">NEXORA CLIENT AREA</div><h1>{mode === "signin" ? "Welcome back." : "Create your account."}</h1><p>Sign in to view your project conversations and updates.</p>{mode === "signup" && <label>Your name<input value={name} onChange={e => setName(e.target.value)} required placeholder="Full name" /></label>}<label>Email address<input type="email" value={email} onChange={e => setEmail(e.target.value)} required placeholder="you@example.com" /></label><label>Password<input type="password" value={password} onChange={e => setPassword(e.target.value)} required minLength="8" placeholder="At least 8 characters" /></label><button className="button button-gold submit-button" disabled={busy}>{busy ? "Please wait..." : mode === "signin" ? "Sign in" : "Create account"}</button><button type="button" className="switch-mode" onClick={() => setMode(mode === "signin" ? "signup" : "signin")}>{mode === "signin" ? "New to Nexora? Create an account" : "Already registered? Sign in"}</button></form></main>;
+
+  const isReset = mode === "reset";
+
+  return <main className="account-wrap">
+    <form className="account-card" onSubmit={submit}>
+      <div className="eyebrow">NEXORA CLIENT AREA</div>
+      <h1>{isReset ? "Reset your password." : mode === "signin" ? "Welcome back." : "Create your account."}</h1>
+      <p>{isReset ? "Enter the email address connected to your account. We'll send a secure reset link." : "Sign in to view your project enquiries and conversations. Your session is saved on this browser."}</p>
+
+      {mode === "signup" && <label>Your name<input value={name} onChange={(e) => setName(e.target.value)} required maxLength="120" placeholder="Full name" /></label>}
+      <label>Email address<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" placeholder="you@example.com" /></label>
+
+      {!isReset && <label>Password<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength="8" autoComplete={mode === "signup" ? "new-password" : "current-password"} placeholder="At least 8 characters" /></label>}
+
+      <button className="button button-gold submit-button" disabled={busy}>
+        {busy ? "Please wait..." : isReset ? "Send reset link" : mode === "signin" ? "Sign in" : "Create account"}
+      </button>
+
+      {mode === "signin" && <button type="button" className="switch-mode" onClick={() => setMode("reset")}>Forgot your password?</button>}
+      <button type="button" className="switch-mode" onClick={() => { setMode(mode === "signup" ? "signin" : "signup"); setPassword(""); }}>
+        {mode === "signup" ? "Already registered? Sign in" : isReset ? "Back to sign in" : "New to Nexora? Create an account"}
+      </button>
+    </form>
+  </main>;
+}
+
+function ResetPassword({ setNotice, navigate }) {
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e) {
+    e.preventDefault();
+    if (password.length < 8) {
+      setNotice("Your new password must contain at least 8 characters.");
+      return;
+    }
+    if (password !== confirmPassword) {
+      setNotice("The two passwords do not match.");
+      return;
+    }
+
+    setBusy(true);
+    const { error } = await supabase.auth.updateUser({ password });
+    setBusy(false);
+    if (error) {
+      setNotice(error.message);
+      return;
+    }
+    setNotice("Your password has been updated. You can now use it whenever you sign in.");
+    navigate("portal");
+  }
+
+  return <main className="account-wrap">
+    <form className="account-card" onSubmit={submit}>
+      <div className="eyebrow">ACCOUNT SECURITY</div>
+      <h1>Choose a new password.</h1>
+      <p>Use at least 8 characters. Keep your password private and do not share it with anyone.</p>
+      <label>New password<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} minLength="8" autoComplete="new-password" required /></label>
+      <label>Confirm new password<input type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} minLength="8" autoComplete="new-password" required /></label>
+      <button className="button button-gold submit-button" disabled={busy}>{busy ? "Updating..." : "Update password"}</button>
+    </form>
+  </main>;
 }
 
 function ClientPortal({ session }) {
@@ -282,7 +537,7 @@ function SetupMessage() {
 }
 
 function Footer({ navigate }) {
-  return <footer className="site-footer"><div className="section-wrap footer-top"><div><button className="brand footer-brand" onClick={() => navigate("home")}><span className="brand-mark">N</span><span>NEXORA <b>STUDIOS</b></span></button><p>Thoughtful websites for ideas moving forward.</p></div><div className="footer-links"><button onClick={() => navigate("services")}>Services</button><button onClick={() => navigate("work")}>Our approach</button><button onClick={() => navigate("contact")}>Contact</button></div><a href="mailto:hello@nexorastudios.example">Get in touch <ArrowUpRight size={15}/></a></div><div className="section-wrap footer-bottom"><span>© {new Date().getFullYear()} Nexora Studios. All rights reserved.</span><span>Designed with purpose.</span></div></footer>;
+  return <footer className="site-footer"><div className="section-wrap footer-top"><div><button className="brand footer-brand" onClick={() => navigate("home")}><span className="brand-mark">N</span><span>NEXORA <b>STUDIOS</b></span></button><p>Thoughtful websites for ideas moving forward.</p></div><div className="footer-links"><button onClick={() => navigate("services")}>Services</button><button onClick={() => navigate("work")}>Our approach</button><button onClick={() => navigate("contact")}>Contact</button></div><a href={"mailto:" + CONTACT.primaryEmail}>Get in touch <ArrowUpRight size={15}/></a></div><div className="section-wrap footer-bottom"><span>© {new Date().getFullYear()} Nexora Studios. All rights reserved.</span><span>Designed with purpose.</span></div></footer>;
 }
 
 export default App;
