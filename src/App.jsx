@@ -230,22 +230,21 @@ function Contact({ setNotice, session }) {
     }
 
     try {
-      const { data: createdEnquiry, error: saveError } = await supabase
-        .from("enquiries")
-        .insert({
-          ...cleaned,
-          client_id: session?.user?.id ?? null,
-          status: "new",
-        })
-        .select("id")
-        .single();
+      const { data: enquiryId, error: saveError } = await supabase.rpc("create_project_enquiry", {
+        p_name: cleaned.name,
+        p_email: cleaned.email,
+        p_service: cleaned.service,
+        p_budget: cleaned.budget || null,
+        p_details: cleaned.details,
+      });
 
-      if (saveError) {
-        setNotice("Your enquiry could not be saved: " + saveError.message);
+      if (saveError || !enquiryId) {
+        setNotice("Your enquiry could not be saved: " + (saveError?.message || "No enquiry reference was returned."));
         return;
       }
 
-      // The enquiry is stored first. Clear the form before requesting the optional email alert.
+      // The database function returns only this new enquiry's ID, not private enquiry records.
+      // Clear the form before requesting the optional email alert.
       setForm({
         name: "",
         email: "",
@@ -257,7 +256,7 @@ function Contact({ setNotice, session }) {
       let notificationFailed = false;
       try {
         const { error: notificationError } = await supabase.functions.invoke("send-enquiry-email", {
-          body: { enquiryId: createdEnquiry.id },
+          body: { enquiryId },
         });
         notificationFailed = Boolean(notificationError);
       } catch {
