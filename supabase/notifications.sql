@@ -127,3 +127,64 @@ $$;
 
 revoke all on function public.claim_enquiry_email_delivery(uuid) from public, anon, authenticated;
 grant execute on function public.claim_enquiry_email_delivery(uuid) to service_role;
+
+-- Public-safe form submission: return only the newly created enquiry ID.
+-- auth.uid() is attached automatically for signed-in clients; guest enquiries stay unlinked.
+create or replace function public.create_project_enquiry(
+  p_name text,
+  p_email text,
+  p_service text,
+  p_budget text,
+  p_details text
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  created_id uuid;
+  current_user_id uuid := auth.uid();
+begin
+  if p_name is null or length(trim(p_name)) < 1 or length(trim(p_name)) > 120 then
+    raise exception 'Please provide a name between 1 and 120 characters.';
+  end if;
+
+  if p_email is null or length(trim(p_email)) > 254
+     or trim(p_email) !~* '^[^[:space:]@]+@[^[:space:]@]+\\.[^[:space:]@]+$' then
+    raise exception 'Please provide a valid email address.';
+  end if;
+
+  if p_service is null or length(trim(p_service)) < 1 or length(trim(p_service)) > 120 then
+    raise exception 'Please choose a valid service.';
+  end if;
+
+  if p_budget is not null and length(trim(p_budget)) > 100 then
+    raise exception 'The budget field is too long.';
+  end if;
+
+  if p_details is null or length(trim(p_details)) < 1 or length(p_details) > 5000 then
+    raise exception 'Please provide project details of up to 5000 characters.';
+  end if;
+
+  insert into public.enquiries (
+    client_id, name, email, service, budget, details, status
+  )
+  values (
+    current_user_id,
+    trim(p_name),
+    lower(trim(p_email)),
+    trim(p_service),
+    nullif(trim(coalesce(p_budget, '')), ''),
+    trim(p_details),
+    'new'
+  )
+  returning id into created_id;
+
+  return created_id;
+end;
+$$;
+
+revoke all on function public.create_project_enquiry(text, text, text, text, text) from public;
+grant execute on function public.create_project_enquiry(text, text, text, text, text) to anon, authenticated;
+
