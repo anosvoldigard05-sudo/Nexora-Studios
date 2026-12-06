@@ -35,7 +35,16 @@ Deno.serve(async (request: Request) => {
   }
 
   const supabaseUrl = Deno.env.get("SUPABASE_URL");
-  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  // Supabase exposes legacy service-role env vars and, on newer projects,
+  // a JSON map of secret API keys. The secret key is used only in this server function.
+  let secretKeyMap: Record<string, string> = {};
+  try {
+    secretKeyMap = JSON.parse(Deno.env.get("SUPABASE_SECRET_KEYS") || "{}");
+  } catch {
+    secretKeyMap = {};
+  }
+  const serviceRoleKey =
+    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || secretKeyMap.default;
   const resendApiKey = Deno.env.get("RESEND_API_KEY");
   const recipient = Deno.env.get("ENQUIRY_TO_EMAIL");
   const sender = Deno.env.get("ENQUIRY_FROM_EMAIL");
@@ -68,6 +77,19 @@ Deno.serve(async (request: Request) => {
 
   if (enquiryError || !enquiry) {
     return jsonResponse({ error: "Enquiry not found." }, 404);
+  }
+
+  // Re-check critical fields server-side instead of trusting browser validation.
+  if (
+    typeof enquiry.email !== "string" ||
+    enquiry.email.length > 254 ||
+    !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(enquiry.email) ||
+    typeof enquiry.name !== "string" ||
+    typeof enquiry.service !== "string" ||
+    typeof enquiry.details !== "string" ||
+    enquiry.details.length > 5000
+  ) {
+    return jsonResponse({ error: "The enquiry contains invalid contact details." }, 400);
   }
 
   const { data: prior } = await admin
