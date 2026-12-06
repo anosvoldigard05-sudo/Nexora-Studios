@@ -264,7 +264,8 @@ function Contact({ setNotice, session }) {
         setNotice("Your enquiry has been received and the studio has been notified. Thank you.");
       }
     } catch (error) {
-      setNotice("Something went wrong while sending your enquiry. Please try again.");
+      // The database insert may already have succeeded before a notification request failed.
+      setNotice("Your enquiry may already be saved, but the email alert could not be confirmed. Please check your inbox or email " + CONTACT.primaryEmail + ".");
     } finally {
       setSending(false);
     }
