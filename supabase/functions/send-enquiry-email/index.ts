@@ -83,7 +83,7 @@ Deno.serve(async (request: Request) => {
   if (
     typeof enquiry.email !== "string" ||
     enquiry.email.length > 254 ||
-    !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(enquiry.email) ||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(enquiry.email) ||
     typeof enquiry.name !== "string" ||
     typeof enquiry.service !== "string" ||
     typeof enquiry.details !== "string" ||
