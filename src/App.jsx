@@ -5,6 +5,7 @@ import {
   Globe2, ShieldCheck, Sparkles, Mail, User, FolderKanban
 } from "lucide-react";
 import { hasSupabaseConfig, supabase } from "./supabase";
+import NotificationBell from "./NotificationBell";
 import { CONTACT } from "./contact";
 
 const services = [
@@ -94,6 +95,11 @@ function App() {
           <button onClick={() => navigate("contact")}>Contact</button>
           {session ? (
             <>
+              <NotificationBell
+                userId={session.user.id}
+                destination={isAdmin ? "admin" : "portal"}
+                onNavigate={navigate}
+              />
               <button onClick={() => navigate("portal")}>Client portal</button>
               {isAdmin && <button onClick={() => navigate("admin")}>Admin</button>}
               <button className="nav-login" onClick={signOut}>Sign out</button>
